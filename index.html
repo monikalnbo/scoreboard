@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>记分板</title>
+<style>
+  :root{--bg:#f4f1ea;--card:#fffdf8;--ink:#26241f;--muted:#8a8578;--line:#e5dfd2;--add:#2e7d4f;--sub:#b3402e;--accent:#26241f}
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--ink);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;padding:20px 16px 48px;max-width:560px;margin:0 auto}
+  h1{font-size:15px;font-weight:600;letter-spacing:.35em;color:var(--muted);text-align:center}
+  .score{text-align:center;padding:28px 0 8px}
+  .score .num{font-size:96px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+  .score .label{color:var(--muted);font-size:13px;margin-top:6px}
+  .quick{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:22px 0 12px}
+  button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:14px 0;font-size:17px;font-weight:600;transition:transform .06s}
+  button:active{transform:scale(.96)}
+  .add{color:var(--add)} .sub{color:var(--sub)}
+  .custom{display:flex;gap:10px;margin-bottom:12px}
+  .custom input{flex:1;min-width:0;border:1px solid var(--line);background:var(--card);border-radius:12px;padding:13px 14px;font:inherit;font-size:16px}
+  .custom input:focus{outline:2px solid var(--ink);outline-offset:-1px}
+  .custom .go{flex:0 0 92px;background:var(--accent);color:#fff;border-color:var(--accent)}
+  .row{display:flex;gap:10px;margin-bottom:26px}
+  .row button{flex:1;padding:11px 0;font-size:14px;font-weight:500;color:var(--muted)}
+  h2{font-size:13px;color:var(--muted);letter-spacing:.2em;margin-bottom:10px}
+  .rec{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:8px;display:flex;align-items:baseline;gap:10px}
+  .rec .delta{font-weight:700;font-size:17px;min-width:52px;font-variant-numeric:tabular-nums}
+  .rec .meta{flex:1;min-width:0}
+  .rec .note{font-size:14px;word-break:break-all}
+  .rec .time{font-size:12px;color:var(--muted);margin-top:2px}
+  .rec .after{font-size:13px;color:var(--muted);font-variant-numeric:tabular-nums}
+  .empty{color:var(--muted);text-align:center;padding:28px 0;font-size:14px}
+  .foot{margin-top:26px;display:flex;gap:10px}
+  .foot button{flex:1;padding:11px 0;font-size:14px;font-weight:500;color:var(--muted)}
+</style>
+</head>
+<body>
+<h1>记 分 板</h1>
+<div class="score"><div class="num" id="num">0</div><div class="label">当前分数</div></div>
+
+<div class="quick">
+  <button class="add" onclick="apply(1)">+1</button>
+  <button class="add" onclick="apply(5)">+5</button>
+  <button class="sub" onclick="apply(-1)">−1</button>
+  <button class="sub" onclick="apply(-5)">−5</button>
+</div>
+
+<div class="custom">
+  <input id="amount" type="number" inputmode="numeric" placeholder="自定义数值，如 10 或 -3">
+  <input id="note" type="text" placeholder="备注（可选）">
+  <button class="go" onclick="applyCustom()">记一笔</button>
+</div>
+
+<div class="row">
+  <button onclick="undo()">撤销上一条</button>
+  <button onclick="resetAll()">清零</button>
+</div>
+
+<h2>留 存 记 录</h2>
+<div id="list"></div>
+
+<div class="foot">
+  <button onclick="exportJSON()">导出备份</button>
+  <button onclick="document.getElementById('file').click()">导入备份</button>
+  <input id="file" type="file" accept=".json,application/json" hidden onchange="importJSON(this)">
+</div>
+
+<script>
+const KEY = "scoreboard-v1";
+let state = load();
+function load(){
+  try{ const s = JSON.parse(localStorage.getItem(KEY)); if(s && Array.isArray(s.records)) return s; }catch(e){}
+  return { score: 0, records: [] };
+}
+function save(){ localStorage.setItem(KEY, JSON.stringify(state)); }
+function fmtTime(ts){
+  const d = new Date(ts), p = n => String(n).padStart(2,"0");
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function apply(delta, note){
+  if(!delta) return;
+  state.score += delta;
+  state.records.unshift({ delta, note: note||"", after: state.score, time: Date.now() });
+  save(); render();
+}
+function applyCustom(){
+  const v = parseInt(document.getElementById("amount").value, 10);
+  if(isNaN(v) || v === 0){ alert("先填一个非零数值，正数加分、负数减分"); return; }
+  apply(v, document.getElementById("note").value.trim());
+  document.getElementById("amount").value = "";
+  document.getElementById("note").value = "";
+}
+function undo(){
+  const r = state.records.shift();
+  if(!r){ alert("没有可撤销的记录"); return; }
+  state.score -= r.delta;
+  save(); render();
+}
+function resetAll(){
+  if(!confirm("确定清零？分数归 0，留存记录也会全部清空。建议先导出备份。")) return;
+  state = { score: 0, records: [] };
+  save(); render();
+}
+function exportJSON(){
+  const blob = new Blob([JSON.stringify(state, null, 2)], {type:"application/json"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "scoreboard-backup.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function importJSON(input){
+  const f = input.files[0]; if(!f) return;
+  f.text().then(t => {
+    try{
+      const s = JSON.parse(t);
+      if(typeof s.score !== "number" || !Array.isArray(s.records)) throw 0;
+      if(!confirm("导入会覆盖当前分数和记录，确定？")) return;
+      state = s; save(); render();
+    }catch(e){ alert("这个文件不是有效的记分板备份"); }
+  });
+  input.value = "";
+}
+function render(){
+  document.getElementById("num").textContent = state.score;
+  const list = document.getElementById("list");
+  if(!state.records.length){ list.innerHTML = '<div class="empty">还没有记录，加一分试试</div>'; return; }
+  list.innerHTML = state.records.map(r => `
+    <div class="rec">
+      <div class="delta" style="color:${r.delta>0?'var(--add)':'var(--sub)'}">${r.delta>0?'+':''}${r.delta}</div>
+      <div class="meta">
+        ${r.note?`<div class="note">${r.note.replace(/</g,'&lt;')}</div>`:''}
+        <div class="time">${fmtTime(r.time)}</div>
+      </div>
+      <div class="after">→ ${r.after}</div>
+    </div>`).join("");
+}
+render();
+</script>
+</body>
+</html>
