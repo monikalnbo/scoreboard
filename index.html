@@ -59,6 +59,16 @@
 <h2>留 存 记 录</h2>
 <div id="list"></div>
 
+<div id="syncbar" style="text-align:center;font-size:13px;color:var(--muted);margin-bottom:14px"></div>
+<details style="margin-bottom:22px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px">
+  <summary style="cursor:pointer;font-size:14px;color:var(--muted)">云端留存设置（GitHub Token）</summary>
+  <p style="font-size:13px;color:var(--muted);line-height:1.7;margin:10px 0">填入你自己的 GitHub Token 后，每次加减分会自动提交到仓库 <b>data.json</b>，换设备不丢。Token 只存在这台设备的浏览器里，不会进仓库。创建方法见仓库 README。</p>
+  <div class="custom" style="margin:0">
+    <input id="token" type="password" placeholder="粘贴 GitHub Token" autocomplete="off">
+    <button class="go" onclick="saveToken()">保存</button>
+  </div>
+</details>
+
 <div class="foot">
   <button onclick="exportJSON()">导出备份</button>
   <button onclick="document.getElementById('file').click()">导入备份</button>
@@ -66,13 +76,64 @@
 </div>
 
 <script>
-const KEY = "scoreboard-v1";
-let state = load();
-function load(){
+const KEY = "scoreboard-v1", TKEY = "scoreboard-token";
+const API = "https://api.github.com/repos/monikalnbo/scoreboard/contents/data.json";
+let state = loadLocal(), sha = null, syncing = false, dirty = false;
+function loadLocal(){
   try{ const s = JSON.parse(localStorage.getItem(KEY)); if(s && Array.isArray(s.records)) return s; }catch(e){}
   return { score: 0, records: [] };
 }
-function save(){ localStorage.setItem(KEY, JSON.stringify(state)); }
+function token(){ return localStorage.getItem(TKEY) || ""; }
+function saveToken(){
+  const v = document.getElementById("token").value.trim();
+  if(v) localStorage.setItem(TKEY, v); else localStorage.removeItem(TKEY);
+  document.getElementById("token").value = "";
+  setSync(v ? "Token 已保存，正在同步…" : "已清除 Token，本地模式");
+  if(v) syncCloud("sync: connect");
+}
+function setSync(t){ document.getElementById("syncbar").textContent = t; }
+function headers(){
+  const h = { "Accept": "application/vnd.github+json" };
+  if(token()) h["Authorization"] = "Bearer " + token();
+  return h;
+}
+async function pullCloud(){
+  try{
+    const r = await fetch(API, { headers: headers(), cache: "no-store" });
+    if(!r.ok) throw 0;
+    const j = await r.json(); sha = j.sha;
+    const s = JSON.parse(decodeURIComponent(escape(atob(j.content.replace(/\n/g,"")))));
+    if(typeof s.score === "number" && Array.isArray(s.records)){
+      state = s; localStorage.setItem(KEY, JSON.stringify(state)); render();
+    }
+    setSync(token() ? "云端留存已开启，每次加减分自动提交" : "正在看云端记录；填 Token 后才能加减分并留存");
+  }catch(e){ setSync("云端读取失败，当前为本地模式"); }
+}
+async function syncCloud(message){
+  if(!token()){ setSync("本地模式：填 GitHub Token 后记录才会存到云端"); return; }
+  if(syncing){ dirty = true; return; }
+  syncing = true;
+  try{
+    for(let attempt=0; attempt<3; attempt++){
+      const body = { message, content: btoa(unescape(encodeURIComponent(JSON.stringify(state, null, 2)))) };
+      if(sha) body.sha = sha;
+      const r = await fetch(API, { method:"PUT", headers:{...headers(),"Content-Type":"application/json"}, body: JSON.stringify(body) });
+      if(r.ok){ sha = (await r.json()).content.sha; setSync("已留存到 GitHub 云端 ✓"); break; }
+      if(r.status === 409 || r.status === 422){ // sha 过期，拉最新再重试
+        const g = await fetch(API, { headers: headers(), cache:"no-store" });
+        if(g.ok) sha = (await g.json()).sha;
+        continue;
+      }
+      throw new Error(r.status);
+    }
+  }catch(e){ setSync("云端同步失败（检查 Token 权限），记录先存在本地"); }
+  syncing = false;
+  if(dirty){ dirty = false; syncCloud("sync: queued"); }
+}
+function save(message){
+  localStorage.setItem(KEY, JSON.stringify(state));
+  syncCloud(message || "sync: update");
+}
 function fmtTime(ts){
   const d = new Date(ts), p = n => String(n).padStart(2,"0");
   return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
@@ -81,7 +142,7 @@ function apply(delta, note){
   if(!delta) return;
   state.score += delta;
   state.records.unshift({ delta, note: note||"", after: state.score, time: Date.now() });
-  save(); render();
+  save(`score ${delta>0?'+':''}${delta} -> ${state.score}${note?' '+note:''}`); render();
 }
 function applyCustom(){
   const v = parseInt(document.getElementById("amount").value, 10);
@@ -94,12 +155,12 @@ function undo(){
   const r = state.records.shift();
   if(!r){ alert("没有可撤销的记录"); return; }
   state.score -= r.delta;
-  save(); render();
+  save("score undo -> " + state.score); render();
 }
 function resetAll(){
   if(!confirm("确定清零？分数归 0，留存记录也会全部清空。建议先导出备份。")) return;
   state = { score: 0, records: [] };
-  save(); render();
+  save("score reset"); render();
 }
 function exportJSON(){
   const blob = new Blob([JSON.stringify(state, null, 2)], {type:"application/json"});
@@ -116,7 +177,7 @@ function importJSON(input){
       const s = JSON.parse(t);
       if(typeof s.score !== "number" || !Array.isArray(s.records)) throw 0;
       if(!confirm("导入会覆盖当前分数和记录，确定？")) return;
-      state = s; save(); render();
+      state = s; save("score import"); render();
     }catch(e){ alert("这个文件不是有效的记分板备份"); }
   });
   input.value = "";
@@ -135,7 +196,7 @@ function render(){
       <div class="after">→ ${r.after}</div>
     </div>`).join("");
 }
-render();
+render(); pullCloud();
 </script>
 </body>
 </html>
